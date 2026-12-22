@@ -17,6 +17,8 @@
         <h1>Sight-reading practice</h1>
         <p>Generate a sheet, listen to it, then record yourself for pitch feedback.</p>
     </section>
+    <noscript>Enable JavaScript to load the instruments and exercises.</noscript>
+    <p id="startup" role="alert" hidden>Practice couldn’t start. <a href="./index.html">Reload the page</a> to try again.</p>
     <section class="settings" aria-label="Sheet settings">
         <label>Instrument<select id="instrument"></select></label>
         <label>Exercise<select id="sheets"></select></label>
@@ -62,6 +64,16 @@
     <p>Guitar positions use open strings and frets 1–3, frets 3–6 or frets 5–8. The 8 under the guitar clef means notes sound one octave below the written music. Tap a note or show note names for its sounding pitch, string and fret. String 1 is high E and fret 0 means an open string. Audio stays on this device.</p>
     <p>Acoustic guitar, violin and piano samples by <a href="https://github.com/nbrosowsky/tonejs-instruments">N. Brosowsky</a>, trimmed for playback. Cello samples by <a href="sounds/cello/_readme_and_license.txt">MTG</a>. All under <a href="https://creativecommons.org/licenses/by/3.0/">CC BY 3.0</a>.</p>
 </dialog>
+<script>
+    // Keep this independent of the app scripts so a failed download is visible.
+    window.addEventListener('load', () => {
+        if (!document.querySelector('#instrument option') ||
+            !document.querySelector('#sheets option') ||
+            !document.querySelector('#output svg')) {
+            document.getElementById('startup').hidden = false
+        }
+    })
+</script>
 <script src="js/vexflow.js"></script>
 <script src="js/instruments.js"></script>
 <script src="js/random-measures.js"></script>

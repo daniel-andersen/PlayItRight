@@ -4,7 +4,7 @@ const output = byId('output'), message = byId('status'), tempo = byId('tempo')
 const progressText = byId('progress')
 const countdown = byId('countdown'), labelsButton = byId('labels')
 const play = byId('playSheetButton'), record = byId('recordButton'), stopButton = byId('stopButton')
-let pools, currentExercise, bars, names, denominators, take, analysis, graphics
+let currentInstrument, pools, currentExercise, bars, names, denominators, take, analysis, graphics
 let active = -1, showNames = false
 
 let randomCount = count.value
@@ -40,10 +40,12 @@ function controls(busy) {
 }
 
 function changeInstrument() {
-    const part = instruments[instrument.value]
+    if (!instrument.value) instrument.selectedIndex = 0
+    currentInstrument = instrument.value
+    const part = instruments[currentInstrument]
     byId('lengths').closest('label').hidden = !part.bowed
     const previous = exercise.value
-    pools = exercises(instrument.value)
+    pools = exercises(currentInstrument)
     exercise.replaceChildren(...Object.keys(pools).map(name => new Option(name,name)))
     exercise.value = pools[previous] ? previous : Object.keys(part.positions)[0]
     generate()
@@ -105,11 +107,21 @@ play.onclick = () => startSession(false)
 record.onclick = () => startSession(true)
 stopButton.onclick = stopSession
 window.addEventListener('pagehide', stopSession)
+// A browser may restore form state after the initial scripts have run.
+window.addEventListener('pageshow', () => {
+    if (session || !pools) return
+    if (pools[exercise.value] !== currentExercise || currentInstrument !== instrument.value) {
+        changeInstrument()
+    } else {
+        controls(false)
+    }
+})
 changeInstrument()
 let lastWidth = output.clientWidth
 new ResizeObserver(() => {
     if (lastWidth !== output.clientWidth) {
         lastWidth = output.clientWidth
-        draw()
+        // Rendering changes the observed height. Finish the resize cycle first.
+        requestAnimationFrame(draw)
     }
 }).observe(output)
