@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<base href="../">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Recorded instrument benchmark</title>
+<style>
+body { max-width:76rem; margin:2rem auto; padding:0 1rem; font:16px/1.5 system-ui; color:#332b26; background:#faf7f0 }
+h1 { font-family:Georgia,serif }
+table { border-collapse:collapse; background:white }
+th,td { border:1px solid #dfd6c9; padding:.45rem; text-align:left }
+div { overflow:auto }
+button { padding:.65rem 1rem; background:#823d36; color:white; border:0; border-radius:.4rem }
+</style>
+</head>
+<body>
+<h1>Recorded instrument benchmark</h1>
+<p>Renders the app’s samples offline at 48 kHz. No microphone or speakers required.
+Each cell counts exact matches against the intended label. A missing grade counts as a failure.</p>
+<button id="run">Run benchmark</button>
+<p id="progress" role="status"></p>
+<div id="summary"></div>
+<details><summary>Individual mismatches</summary><div id="failures"></div></details>
+<script src="js/instruments.js"></script>
+<script src="js/random-measures.js"></script>
+<script src="js/analyzer.js"></script>
+<script src="js/sounds.js"></script>
+<script src="tests/samples.js"></script>
+</body>
+</html>

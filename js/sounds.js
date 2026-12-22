@@ -1,87 +1,85 @@
-let playbackTempo = 60
-let noteSounds = {}
+const samples = new Map()
+const loading = new Map()
+let context, voice
 
-const noteSoundFiles = {
-    cello: {
-        "A2": "sounds/cello/357911__mtg__cello-a2.wav",
-        "A#2": "sounds/cello/357912__mtg__cello-a2.wav",
-        "A3": "sounds/cello/357923__mtg__cello-a3.wav",
-        "A#3": "sounds/cello/357924__mtg__cello-a3.wav",
-        "B2": "sounds/cello/357913__mtg__cello-b2.wav",
-        "B3": "sounds/cello/357925__mtg__cello-b3.wav",
-        "C2": "sounds/cello/357902__mtg__cello-c2.wav",
-        "C#2": "sounds/cello/357903__mtg__cello-c2.wav",
-        "C3": "sounds/cello/357914__mtg__cello-c3.wav",
-        "C#3": "sounds/cello/357915__mtg__cello-c3.wav",
-        "C4": "sounds/cello/357926__mtg__cello-c4.wav",
-        "C#4": "sounds/cello/357927__mtg__cello-c4.wav",
-        "D2": "sounds/cello/357904__mtg__cello-d2.wav",
-        "D#2": "sounds/cello/357905__mtg__cello-d2.wav",
-        "D3": "sounds/cello/357916__mtg__cello-d3.wav",
-        "D#3": "sounds/cello/357917__mtg__cello-d3.wav",
-        "D4": "sounds/cello/357928__mtg__cello-d4.wav",
-        "D#4": "sounds/cello/357929__mtg__cello-d4.wav",
-        "E2": "sounds/cello/357906__mtg__cello-e2.wav",
-        "E3": "sounds/cello/357918__mtg__cello-e3.wav",
-        "E4": "sounds/cello/357930__mtg__cello-e4.wav",
-        "F2": "sounds/cello/357907__mtg__cello-f2.wav",
-        "F#2": "sounds/cello/357908__mtg__cello-f2.wav",
-        "F3": "sounds/cello/357919__mtg__cello-f3.wav",
-        "F#3": "sounds/cello/357920__mtg__cello-f3.wav",
-        "F4": "sounds/cello/357931__mtg__cello-f4.wav",
-        "F#4": "sounds/cello/357932__mtg__cello-f4.wav",
-        "G2": "sounds/cello/357909__mtg__cello-g2.wav",
-        "G#2": "sounds/cello/357910__mtg__cello-g2.wav",
-        "G3": "sounds/cello/357921__mtg__cello-g3.wav",
-        "G#3": "sounds/cello/357922__mtg__cello-g3.wav",
-        "G4": "sounds/cello/357933__mtg__cello-g4.wav",
-        "G#4": "sounds/cello/357934__mtg__cello-g4.wav",
+async function ready() {
+    context ??= new AudioContext()
+    await context.resume()
+}
+
+function sampleSource(instrumentName, name) {
+    const part = instruments[instrumentName]
+    const root = part.roots?.[name] ?? name
+    const correction = part.cents?.[root] ?? 0
+    return {
+        url: part.files?.[root] ?? 'sounds/' + instrumentName.toLowerCase() + '/' + root + '.mp3',
+        rate: frequency(name) / frequency(root) * 2 ** (-correction / 1200)
     }
 }
 
-function fetchSounds(instrument) {
-    const sounds = noteSoundFiles[instrument]
+async function decodeSample(url) {
+    const response = await fetch(url)
+    if (!response.ok) throw new Error('Sample unavailable: ' + url)
+    const buffer = await context.decodeAudioData(await response.arrayBuffer())
+    if (url.endsWith('.wav')) return {buffer, level:.8, offset:0}
 
-    for (const [note, filename] of Object.entries(sounds)) {
-        noteSounds[note] = new Wad({source: filename, volume: 2.0 })
-    }
+    // Skip encoder padding while retaining a few milliseconds of attack.
+    // Balance the first half-second against the quieter cello recordings.
+    const data = buffer.getChannelData(0)
+    const onset = data.findIndex(x => Math.abs(x) > .008)
+    const offset = Math.max(0, onset / buffer.sampleRate - .004)
+    const length = Math.min(data.length, Math.floor(buffer.sampleRate / 2))
+    let energy = 0
+    for (let i=0; i<length; i++) energy += data[i] * data[i]
+    const level = Math.min(.8, .045 / Math.sqrt(energy / length))
+    return {buffer, level, offset}
 }
 
-function playCurrentSheet() {
-    setPlayState("PlayingSheet")
-
-    currentSheet.playback.noteIndex = 0
-    currentSheet.playback.wad = undefined
-
-    function playNextNote() {
-        if (currentSheet.playback.noteIndex >= currentSheet.notes.length) {
-            stopPlayOrRecord()
-            generateVisuals()
-            return
-        }
-
-        if (currentSheet.playback.wad !== undefined) {
-            currentSheet.playback.wad.stop()
-            currentSheet.playback.wad = undefined
-        }
-
-        const note = currentSheet.notes[currentSheet.playback.noteIndex]
-
-        currentSheet.playback.wad = noteSounds[note.noteName]
-        currentSheet.playback.wad.play()
-
-        generateVisuals()
-
-        showNoteName(note)
-            
-        currentSheet.playback.noteIndex += 1
-
-        currentSheet.playback.playbackInterval = setTimeout(() => {
-            playNextNote()
-        }, playbackTempo * (3 - Math.log2(note.noteDuration)) * 1000 / 60)
+function loadSample(name) {
+    const {url} = sampleSource(instrument.value, name)
+    // Share an in-flight decode across notes that use the same recording.
+    if (samples.has(url)) return
+    if (!loading.has(url)) {
+        const pending = decodeSample(url).then(sample => {
+            samples.set(url, sample)
+        }).catch(() => {
+            // Use synthesis for this attempt and retry next time.
+        }).finally(() => {
+            loading.delete(url)
+        })
+        loading.set(url, pending)
     }
+    return loading.get(url)
+}
 
-    currentSheet.playback.playbackInterval = setTimeout(() => {
-        playNextNote()
-    }, 0)
+function sound(name, duration) {
+    voice?.stop()
+    const {url, rate} = sampleSource(instrument.value, name)
+    const sample = samples.get(url)
+    const gain = context.createGain()
+    gain.connect(context.destination)
+    const now = context.currentTime
+    const {bowed, decay, harmonics} = instruments[instrument.value]
+    const level = sample?.level ?? .16
+    gain.gain.setValueAtTime(0, now)
+    gain.gain.linearRampToValueAtTime(level, now + (sample ? .002 : bowed ? .04 : .005))
+    if (!sample && !bowed) {
+        gain.gain.exponentialRampToValueAtTime(level * Math.exp(-decay * duration * .88), now + duration * .88)
+    } else {
+        gain.gain.setValueAtTime(level, now + duration * .88)
+    }
+    gain.gain.linearRampToValueAtTime(0, now + duration)
+    if (sample) {
+        voice = context.createBufferSource()
+        voice.buffer = sample.buffer
+        voice.playbackRate.value = rate
+        voice.start(now, sample.offset)
+    } else {
+        voice = context.createOscillator()
+        voice.setPeriodicWave(context.createPeriodicWave(new Float32Array(harmonics.length), harmonics))
+        voice.frequency.value = frequency(name)
+        voice.start(now)
+    }
+    voice.connect(gain)
+    voice.stop(now + duration)
 }

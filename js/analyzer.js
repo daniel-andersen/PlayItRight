@@ -1,354 +1,160 @@
-var inTuneTolerance = 2.0
-
-const perfectTolerance = 1.0
-const validRecognizedPercentage = 0.5
-const acceptedCorrectnessPercentage = 0.8
-const tendencyNoiseThreshold = 0.7
-
-const firstPositionFirstFingerNotes = ["D2", "A2", "E3", "B3"]
-const firstPositionSecondFingerNotes = ["D#2", "A#2", "F3", "C4"]
-const firstPositionThirdFingerNotes = ["E2", "B2", "F#3", "C#4"]
-const firstPositionFourthFingerNotes = ["F2", "C3", "G3", "D4"]
-
-function resetAnalysis() {
-    currentSheet.recording.notes = []
-    currentSheet.analysis.playedNotes = []
-    currentSheet.analysis.playedNotesMatch = []
-    currentSheet.analysis.matchedNotesTuples = []
-    currentSheet.analysis.summaryText = undefined
-    currentSheet.analysis.recognizedPercentage = undefined
-    currentSheet.analysis.correctnessPercentage = undefined
-    currentSheet.analysis.tooLowPercentage = undefined
-    currentSheet.analysis.tooHighPercentage = undefined
+const tolerance = 20 // cents
+function frequency(name) {
+    const midi = 12 * (Number(name.at(-1)) + 1) + 'C D EF G A B'.indexOf(name[0])
+    return 440 * 2 ** ((midi - 69) / 12)
 }
 
-function analyzeRecording() {
-    currentSheet.analysis.playedNotes = currentSheet.recording.notes.slice()
-
-    matchSheet()
-    analyzeGeneralTendency()
-
-    drawAnalysis()
+// YIN cumulative normalized difference. Use the first reliable minimum
+// to avoid locking onto a multiple of the fundamental period.
+function pitch(frame, rate) {
+    let energy = 0
+    for (const x of frame) energy += x * x
+    if (energy / frame.length < 0.003 ** 2) return null
+    const limit = Math.ceil(rate / 58)
+    const size = frame.length - limit
+    const diff = new Float32Array(limit + 1)
+    let sum = 0, best = 0
+    for (let lag = 1; lag <= limit; lag++) {
+        let d = 0
+        for (let i = 0; i < size; i++) d += (frame[i] - frame[i + lag]) ** 2
+        sum += d
+        diff[lag] = sum ? d * lag / sum : 1
+        const t = lag - 1
+        if (t < rate / 1200 || diff[t] >= 0.15 || diff[t] > diff[lag]) continue
+        if (!best || diff[t] < diff[best]) best = t
+        // A fading fundamental can leave a strong second harmonic.
+        // Keep searching for a better period unless this one is very clear.
+        if (diff[t] < 0.055) break
+    }
+    if (!best) return null
+    const a = diff[best - 1], b = diff[best], c = diff[best + 1]
+    return rate / (best + (a - c) / (2 * (a + c - 2 * b) || 1))
 }
 
-function analyzeGeneralTendency() {
-    let tooLowCount = 0
-    let tooHighCount = 0
-    let perfectCount = 0
-    let totalCount = 0
-    let totalPlayedCount = 0
-
-    for (let matchedNoteTuple of currentSheet.analysis.matchedNotesTuples) {
-        totalCount += 1
-
-        const [noteName, played, pitchDelta, inTune, tooLow] = getNoteAnalysisResult(matchedNoteTuple)
-        if (!played) {
-            continue
-        }
-
-        totalPlayedCount += 1
-
-        if (pitchDelta <= perfectTolerance) {
-            perfectCount += 1
-            continue
-        }
-
-        tooLowCount += tooLow ? 1 : 0
-        tooHighCount += tooLow ? 0 : 1
+function collect(events, hz, time) {
+    if (!hz) return
+    const key = Math.round(69 + 12 * Math.log2(hz / 440))
+    let event = events.at(-1)
+    if (!event || time - event.end > 100 || event.key !== key) {
+        event = { key, start: time, values: [] }
+        events.push(event)
     }
-
-    currentSheet.analysis.summaryText = ""
-
-    const analysisResult = analyzeSpecificNotes("General analysis", undefined, true)
-    currentSheet.analysis.recognizedPercentage = analysisResult.recognizedPercentage
-    currentSheet.analysis.correctnessPercentage = analysisResult.correctnessPercentage
-    currentSheet.analysis.tooLowPercentage = analysisResult.tooLowPercentage
-    currentSheet.analysis.tooHighPercentage = analysisResult.tooHighPercentage
-
-    addSummaryText(analysisResult)
-
-    // First position
-    addSummaryText(analyzeSpecificNotes("1st finger", firstPositionFirstFingerNotes, false))
-    addSummaryText(analyzeSpecificNotes("2nd finger", firstPositionSecondFingerNotes, false))
-    addSummaryText(analyzeSpecificNotes("3rd finger", firstPositionThirdFingerNotes, false))
-    addSummaryText(analyzeSpecificNotes("4th finger", firstPositionFourthFingerNotes, false))
+    event.end = time
+    event.values.push(hz)
 }
 
-function analyzeSpecificNotes(text, notes, forceResultText) {
-    let tooLowCount = 0
-    let tooHighCount = 0
-    let perfectCount = 0
-    let totalCount = 0
-    let totalPlayedCount = 0
-
-    for (let matchedNoteTuple of currentSheet.analysis.matchedNotesTuples) {
-        const [noteName, played, pitchDelta, inTune, tooLow] = getNoteAnalysisResult(matchedNoteTuple)
-
-        if (notes !== undefined && !notes.includes(noteName)) {
-            continue
-        }
-
-        totalCount += 1
-
-        if (!played) {
-            continue
-        }
-
-        totalPlayedCount += 1
-
-        if (pitchDelta <= perfectTolerance) {
-            perfectCount += 1
-            continue
-        }
-
-        tooLowCount += tooLow ? 1 : 0
-        tooHighCount += tooLow ? 0 : 1
-    }
-
-    let resultText = ""
-    let showResultText = false
-
-    const recognizedPercentage = totalPlayedCount > 0 ? totalPlayedCount / totalCount : 0.0
-    const correctnessPercentage = totalPlayedCount > 0 ? perfectCount / totalPlayedCount : 0.0
-    const tooLowPercentage = totalPlayedCount > 0 ? tooLowCount / totalPlayedCount : 0.0
-    const tooHighPercentage = totalPlayedCount > 0 ? tooHighCount / totalPlayedCount : 0.0
-
-    if (recognizedPercentage >= validRecognizedPercentage) {
-        if (correctnessPercentage >= acceptedCorrectnessPercentage) {
-            resultText = "Good"
-        }
-        else if (Math.min(tooLowPercentage, tooHighPercentage) / Math.max(tooLowPercentage, tooHighPercentage) >= tendencyNoiseThreshold) {
-            resultText = "Both too low and too high"
-            showResultText = true
-        }
-        else if (tooLowPercentage > tooHighPercentage) {
-            resultText = "Too low"
-            showResultText = true
-        }
-        else {
-            resultText = "Too high"
-            showResultText = true
-        }
-    }
-    else {
-        resultText = "Too few tones played"
-    }
-
-    return {
-        summaryText: showResultText || forceResultText ? "<strong>" + text + ": </strong>" + resultText + "." : undefined,
-        recognizedPercentage: totalPlayedCount > 0 ? totalPlayedCount / totalCount : 0.0,
-        correctnessPercentage: totalPlayedCount > 0 ? perfectCount / totalPlayedCount : 0.0,
-        tooLowPercentage: totalPlayedCount > 0 ? tooLowCount / totalPlayedCount : 0.0,
-        tooHighPercentage: totalPlayedCount > 0 ? tooHighCount / totalPlayedCount : 0.0
-    }
+function stableNotes(events) {
+    return events.filter(e => e.end - e.start >= 65 && e.values.length >= 3)
+        .map(e => {
+            const values = [...e.values].sort((a,b) => a-b)
+            const mid = Math.floor(values.length / 2)
+            const hz = (values[mid] + values[(values.length - 1) >> 1]) / 2
+            return { start:e.start, end:e.end, hz }
+        })
 }
 
-function addSummaryText(result) {
-    if (result.summaryText !== undefined) {
-        currentSheet.analysis.summaryText += " " + result.summaryText
+// Longest common pitch subsequence. One additional pitch match outweighs
+// every tuning bonus combined. Timing never influences this alignment.
+function align(names, played) {
+    const targets = names.map(frequency)
+    const m = names.length, n = played.length
+    const score = Array.from({length:m+1}, () => new Uint32Array(n+1))
+    const result = (i,j) => {
+        const cents = 1200 * Math.log2(played[j].hz / targets[i])
+        if (Math.abs(cents) >= 50) return 'Wrong'
+        if (Math.abs(cents) <= tolerance + 1e-8) return 'In tune'
+        return cents < 0 ? 'Flat' : 'Sharp'
     }
-}
-
-function startRealtimeAnalysis() {
-    const realtimeAnalysisElement = document.getElementById("realtimeAnalysis")
-    
-    currentSheet.recording.analyzeInterval = setInterval(() => {
-        if (realtimeAnalysisElement.checked) {
-            analyzeRecording()
-        }
-    }, 500)
-}
-
-function filterValidNotes() {
-    const minDuration = 0.05
-    const minVolume = 0.01
-
-    let validNotes = []
-
-    for (let playedNote of currentSheet.recording.notes) {
-        /*if (playedNote.endTime - playedNote.startTime < minDuration) {
-            continue
-        }*/
-
-        /*if (playedNote.maxVolume < minVolume) {
-            continue
-        }*/
-
-        validNotes.push(playedNote)
+    function matchScore(i,j) {
+        const grade = result(i,j)
+        return grade === 'Wrong' ? 0 : score[i+1][j+1] + m + 1 + Number(grade === 'In tune')
     }
-
-    currentSheet.recording.notes = validNotes
-}
-
-function calculateAveragePitches() {
-    for (let playedNote of currentSheet.recording.notes) {
-        /*const sortedPitches = [...playedNote.pitches].sort((a, b) => a - b)
-        const midPitch = Math.floor(sortedPitches.length / 2)
-    
-        playedNote.averagePitch = sortedPitches.length % 2 !== 0
-            ? sortedPitches[midPitch]
-            : (sortedPitches[midPitch - 1] + sortedPitches[midPitch]) / 2.0*/
-
-        playedNote.minPitch = Math.min(...playedNote.pitches)
-        playedNote.maxPitch = Math.max(...playedNote.pitches)
-
-        // Choose closest pitch as "average"
-        const expectedPitch = Wad.pitches[playedNote.noteName]
-        let closestPitchDelta = 100.0
-
-        for (let pitch of playedNote.pitches) {
-            const pitchDelta = Math.abs(pitch - expectedPitch)
-            if (pitchDelta < closestPitchDelta) {
-                playedNote.averagePitch = pitch
-                closestPitchDelta = pitchDelta
-            }
+    for (let i=m-1; i>=0; i--) {
+        for (let j=n-1; j>=0; j--) {
+            score[i][j] = Math.max(score[i+1][j], score[i][j+1], matchScore(i,j))
         }
     }
-}
 
-function bestMatch(s1, s2) {
-    // Longest Common Subsequence (LCS) algorithm using Dynamic Programming
-    const emptyNote = {
-        noteName: undefined
-    }
-
-    s1 = s1.slice().reverse()
-    s2 = s2.slice().reverse()
-
-    let m = s1.length
-    let n = s2.length
-
-    // Fill DP table
-    let dp = Array.from({ length: m + 1 }, () => Array(n + 1).fill(0))
-
-    for (let i = 1; i <= m; i++) {
-        for (let j = 1; j <= n; j++) {
-            if (s1[i - 1].noteName === s2[j - 1].noteName) {
-                dp[i][j] = dp[i - 1][j - 1] + 1
+    const results = Array(m).fill('Missed')
+    const indices = Array(m).fill(null)
+    let extra = 0, repeats = 0
+    let fromSheet = 0, fromPlayed = 0
+    // Pair substitutions only inside gaps between established matches.
+    // Replaying the previous note should never consume a skipped note.
+    function gap(i,j) {
+        const previous = fromSheet - 1
+        for (let p=fromPlayed; p<j; p++) {
+            const replay = previous >= 0 && result(previous,p) !== 'Wrong'
+            const retry = i < m && fromSheet === i && result(i,p) !== 'Wrong'
+            if (replay || retry) {
+                repeats++
+            } else if (fromSheet < i) {
+                indices[fromSheet] = p
+                results[fromSheet++] = 'Wrong'
             } else {
-                dp[i][j] = Math.max(dp[i - 1][j], dp[i][j - 1])
+                extra++
+            }
+        }
+        fromSheet = i+1
+        fromPlayed = j+1
+    }
+    for (let i=0, j=0; i<m && j<n && score[i][j];) {
+        if (matchScore(i,j) === score[i][j]) {
+            gap(i,j)
+            indices[i] = j
+            results[i] = result(i,j)
+            i++
+            j++
+        } else if (score[i][j+1] === score[i][j]) j++
+        else i++
+    }
+    gap(m,n)
+    return {results, indices, extra, repeats}
+}
+
+function analyze(names, events, options = {}) {
+    const played = stableNotes(events)
+    const {results, indices, extra, repeats} = align(names, played)
+    const report = {results, extra}
+    if (repeats) report.repeats = repeats
+    if (!options.rhythm && !options.lengths) return report
+
+    const durations = options.denominators.map(d => 240000 / (options.bpm * d))
+    report.bpm = options.bpm
+    if (options.rhythm) {
+        // Compare adjacent onsets locally, so a pause or retry cannot shift
+        // all later notes. No fixed start time is required.
+        report.rhythm = indices.map((j,i) => {
+            if (!i || j === null || indices[i-1] !== j-1) return null
+            const expected = durations[i-1]
+            const delta = played[j].start - played[j-1].start - expected
+            if (Math.abs(delta) <= Math.max(75, expected * .15)) return 'On time'
+            return delta < 0 ? 'Early' : 'Late'
+        })
+    }
+    if (options.lengths) {
+        report.lengths = indices.map((j,i) => {
+            if (j === null) return null
+            const held = played[j].end - played[j].start
+            const delta = held - durations[i]
+            if (Math.abs(delta) <= Math.max(85, durations[i] * .25)) return 'Good'
+            return delta < 0 ? 'Short' : 'Long'
+        })
+    }
+    return report
+}
+
+function fingerTendencies(names, results, map) {
+    const hints = []
+    for (let finger=1; finger<=4; finger++) {
+        const tuning = results.filter((r,i) => map.get(names[i])?.finger === finger &&
+            ['Flat','Sharp','In tune'].includes(r))
+        if (tuning.length < 2) continue
+        for (const direction of ['Flat','Sharp']) {
+            if (tuning.filter(r => r === direction).length > tuning.length / 2) {
+                hints.push('Finger ' + finger + ' often ' + direction.toLowerCase())
             }
         }
     }
-
-    // Backtrack to find the best match
-    let i = m, j = n
-    let matchedS1 = [], matchedS2 = []
-
-    while (i > 0 && j > 0) {
-        if (s1[i - 1].noteName === s2[j - 1].noteName) {
-            matchedS1.push(s1[i - 1])
-            matchedS2.push(s2[j - 1])
-            i -= 1
-            j -= 1
-        } else if (dp[i - 1][j] >= dp[i][j - 1]) {
-            matchedS1.push(s1[i - 1])
-            matchedS2.push(emptyNote)
-            i -= 1
-        } else {
-            matchedS1.push(emptyNote)
-            matchedS2.push(s2[j - 1])
-            j -= 1
-        }
-    }
-
-    // Add remaining notes if any
-    while (i > 0) {
-        matchedS1.push(s1[i - 1])
-        matchedS2.push(emptyNote)
-        i -= 1
-    }
-    while (j > 0) {
-        matchedS1.push(emptyNote)
-        matchedS2.push(s2[j - 1])
-        j -= 1
-    }
-
-    return [matchedS1, matchedS2]
-}
-
-function collapseNotes(originalNotesMatch, playedNotesMatch) {
-    // C3          D3   =>   C3          D3
-    // C3 F3 C3    D3   =>   C3 <- C3    D3
-
-    // C3    C3    D3   =>   C3    C3    D3
-    // C3          D3   =>   C3 -> C3    D3
-
-    let lastPlayedNoteMatch = undefined
-
-    for (let i = 0; i < originalNotesMatch.length; i += 1) {
-        let originalNote = originalNotesMatch[i]
-        let playedNote = playedNotesMatch[i]
-        
-        if (originalNote.noteName !== undefined) {
-            if (playedNote.noteName === undefined && lastPlayedNoteMatch !== undefined && lastPlayedNoteMatch.noteName === originalNote.noteName) {
-                playedNotesMatch[i] = lastPlayedNoteMatch
-                playedNote = lastPlayedNoteMatch
-            }
-            lastPlayedNoteMatch = playedNote
-            continue
-        }
-        
-        if (lastPlayedNoteMatch === undefined || playedNote === undefined) {
-            continue
-        }
-
-        if (lastPlayedNoteMatch.noteName !== playedNote.noteName)
-        {
-            continue
-        }
-
-        lastPlayedNoteMatch.pitches = lastPlayedNoteMatch.pitches.concat(playedNote.pitches)
-        lastPlayedNoteMatch.endTime = playedNote.endTime
-    }
-}
-
-function matchSheet() {
-    filterValidNotes()
-
-    const [originalNotesMatch, playedNotesMatch] = bestMatch(currentSheet.notes, currentSheet.recording.notes)
-
-    collapseNotes(originalNotesMatch, playedNotesMatch)
-    calculateAveragePitches()
-
-    let matchedNotesTuples = []
-
-    let s1 = []
-    let s2 = []
-    for (let note of originalNotesMatch) {
-        s1 += (note.noteName !== undefined ? note.noteName : "--") + "   "
-    }
-    for (let note of playedNotesMatch) {
-        s2 += (note.noteName !== undefined ? note.noteName : "--") + "   "
-    }
-
-    for (let i = 0; i < originalNotesMatch.length; i += 1) {
-        const originalNote = originalNotesMatch[i]
-        const playedNote = playedNotesMatch[i]
-        
-        if (originalNote.noteName !== undefined) {
-            matchedNotesTuples.push([originalNote, playedNote])
-        }
-    }
-
-    currentSheet.analysis.originalNotesMatch = originalNotesMatch
-    currentSheet.analysis.playedNotesMatch = playedNotesMatch
-    currentSheet.analysis.matchedNotesTuples = matchedNotesTuples
-}
-
-function getNoteAnalysisResult(note) {
-    const originalNote = note[0]
-    const playedNote = note[1]
-    const played = playedNote.noteName !== undefined
-
-    if (!played) {
-        return [originalNote.noteName, played, 0.0, false, false]
-    }
-
-    const expectedPitch = Wad.pitches[originalNote.noteName]
-    const pitchDelta = Math.abs(playedNote.averagePitch - expectedPitch)
-    const inTune = pitchDelta <= inTuneTolerance
-    const tooLow = playedNote.averagePitch < expectedPitch
-
-    return [originalNote.noteName, played, pitchDelta, inTune, tooLow]
+    return hints
 }

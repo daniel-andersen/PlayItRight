@@ -1,267 +1,111 @@
-const totalWidth = Math.min(window.innerWidth, 1200)
-const totalHeight = 1000
-const staveHeight = 150
-const horizontalPadding = 20
-
-function showBoxedText(text, color) {
-    const boxedTextElement = document.getElementById("boxedText")
-
-    boxedTextElement.innerHTML = text
-    boxedTextElement.style.color = color
-}
-
-function resetRenderer() {
-    let container = document.getElementById("output")
-    container.innerHTML = ""
-
-    if (currentSheet.vf !== undefined) {
-        currentSheet.vf.reset()
-        currentSheet.vf = undefined
-    }
-}
-
-function generateVisuals() {
-    let x = 0
-    let y = 20
-
-    let shouldAddClef = true
-    let shouldAddTimeSignature = true
-
-    function calculateMeasureWidth(noteGroups) {
-        const minWidth = 150
-        const maxWidth = 250
-        const noteExtraWidth = 25
-
-        let width = minWidth
-
-        for (let noteGroup of noteGroups)
-        {
-            width += noteExtraWidth * noteGroup.notes.length
-        }
-
-        return Math.min(maxWidth, Math.max(minWidth, width))
-    }
-
-    function addMeasure(noteGroups) {
-        const measureWidth = calculateMeasureWidth(noteGroups)
-
-        if (x + measureWidth + (horizontalPadding * 2) >= totalWidth) {
-            x = 0
-            y += staveHeight
-
-            shouldAddClef = true
-        }
-
-        const system = currentSheet.vf.System({ x: x + horizontalPadding, y: y, width: measureWidth })
-
-        let allGraphicNotes = undefined
-        
-        for (let noteGroup of noteGroups)
-        {
-            const notes = score.notes(noteGroup.notes.join(", "), { clef: "bass" })
-
-            for (let i = 0; i < noteGroup.notes.length; i += 1) {
-                let note = noteGroup.notes[i]
-                let noteName = note.substring(0, note.indexOf("/"))
-                let noteDuration = parseInt(note.substring(note.indexOf("/") + 1))
-                let noteGraphics = notes[i]
-
-                currentSheet.notes.push({
-                    noteName: noteName,
-                    noteDuration: noteDuration,
-                    noteGraphics: noteGraphics,
-                })
-
-                let color = 'black'
-                let totalNoteIndex = currentSheet.notes.length - 1
-
-                if (currentSheet.playback.noteIndex === totalNoteIndex) {
-                    color = 'blue'
-                }
-                else if (totalNoteIndex < currentSheet.analysis.matchedNotesTuples.length) {
-                    const [nodeName, played, pitchDelta, inTune, tooLow] = getNoteAnalysisResult(currentSheet.analysis.matchedNotesTuples[totalNoteIndex])
-                    color = !played ? 'black' : (inTune ? 'green' : 'red')
-                }
-
-                noteGraphics.setStyle({fillStyle: color, strokeStyle: color})
+function draw() {
+    const { Renderer, Stave, StaveNote, Formatter, Beam, Barline } = Vex.Flow
+    const width = Math.max(240, Math.floor(output.clientWidth))
+    const perLine = Math.max(1, Math.min(4, Math.floor(width / (bars.some(b => b.length > 5) ? 250 : 208))))
+    const rows = Math.ceil(bars.length / perLine)
+    const timing = [
+        ['Rhythm', analysis?.rhythm, 'On time'],
+        ['Length', analysis?.lengths, 'Good']
+    ].filter(([,grades]) => grades)
+    const {clef, octave} = instruments[instrument.value]
+    const showFingering = Boolean(currentExercise.fingering)
+    const rowHeight = 150 + 21 * (timing.length + Number(showFingering))
+    const height = rows * rowHeight
+    output.replaceChildren()
+    const renderer = new Renderer(output, Renderer.Backends.SVG)
+    renderer.resize(width, height)
+    const ctx = renderer.getContext()
+    const svg = output.querySelector('svg')
+    svg.setAttribute('viewBox', '0 0 ' + width + ' ' + height)
+    let index = 0
+    const labels = []
+    bars.forEach((bar, i) => {
+        const col = i % perLine
+        const y = Math.floor(i / perLine) * rowHeight
+        const lead = y && !timing.length ? 40 : 70
+        const span = (width - lead - 6) / Math.min(perLine, bars.length - i + col)
+        const stave = new Stave(3 + col * span + (col ? lead : 0), y, span + (col ? 0 : lead))
+        if (!col) stave.addClef(clef, 'default', octave ? '8vb' : undefined)
+        if (!i) stave.addTimeSignature('4/4')
+        if (i === bars.length-1) stave.setEndBarType(Barline.type.END)
+        stave.setContext(ctx).draw()
+        ctx.setFont('Arial', 11).setFillStyle('#907d70').fillText(String(i+1), stave.getX()+3, y+21)
+        ctx.setFillStyle('#28231f')
+        const notes = bar.map(({name, denominator}) => new StaveNote({
+            clef, keys:[staffKey(instrument.value, name)], duration:String(denominator), auto_stem:true
+        }))
+        const beams = Beam.generateBeams(notes)
+        Formatter.FormatAndDraw(ctx, stave, notes)
+        beams.forEach(beam => beam.setContext(ctx).draw())
+        for (const note of notes) {
+            const position = index++
+            const group = note.getSVGElement()
+            const label = document.createElementNS(svg.namespaceURI, 'text')
+            label.setAttribute('x', note.getAbsoluteX()+6)
+            label.setAttribute('y', y+140)
+            label.setAttribute('text-anchor','middle')
+            label.setAttribute('font-size','13')
+            svg.append(label)
+            let fingering
+            if (showFingering) {
+                fingering = label.cloneNode()
+                fingering.setAttribute('y', y+159)
+                fingering.setAttribute('font-size','12')
+                fingering.setAttribute('fill','#765748')
+                svg.append(fingering)
             }
+            timing.forEach(([title, grades, good], row) => {
+                const grade = grades[position]
+                const mark = label.cloneNode()
+                mark.setAttribute('class','timing-mark')
+                mark.setAttribute('y', y+161+21*(row+Number(showFingering)))
+                const compact = span / bar.length < 50
+                mark.textContent = !grade ? '–' : grade === good ? '✓' : compact ? grade[0] : grade
+                mark.setAttribute('fill', !grade ? '#907d70' : grade === good ? '#287453' : '#a23530')
+                svg.append(mark)
+                if (!col && note === notes[0]) {
+                    const heading = mark.cloneNode()
+                    heading.setAttribute('x', 0)
+                    heading.setAttribute('text-anchor','start')
+                    heading.setAttribute('fill','#716861')
+                    heading.textContent = title
+                    svg.append(heading)
+                }
+            })
+            labels.push({group, label, fingering, compact:span / bar.length < 50})
+            group.setAttribute('pointer-events','bounding-box')
+            group.onclick = () => preview(position)
+        }
+    })
+    graphics = labels
+    highlight()
+}
 
-            const toAdd = noteGroup.notes.length > 1 ?
-                score.beam(notes) :
-                notes
-
-            if (allGraphicNotes !== undefined) {
-                allGraphicNotes = allGraphicNotes.concat(toAdd)
+function highlight() {
+    const map = currentExercise.fingering
+    const symbols = {'In tune':'✓', Flat:'↓', Sharp:'↑', Wrong:'×', Missed:'–'}
+    graphics.forEach(({group,label,fingering,compact}, i) => {
+        const result = session ? null : analysis?.results[i]
+        const color = i === active ? '#ac5520' : result === 'In tune' ? '#287453' :
+            result ? '#a23530' : '#28231f'
+        group.setAttribute('fill', color)
+        group.setAttribute('stroke', color)
+        label.setAttribute('fill',color)
+        const showName = showNames || i === active
+        label.textContent = showName ? names[i] : compact && result ? symbols[result] : result || ''
+        let position
+        if (fingering) {
+            const {string, fret, finger} = map.get(names[i])
+            let hint
+            if (fret !== undefined) {
+                hint = String.fromCodePoint(0x245f + string) + ' ' + fret
+                position = 'string ' + string + ', fret ' + fret
             } else {
-                allGraphicNotes = toAdd
+                hint = string ? string + '·' + finger : finger
+                position = (string ? string + ' string, ' : '') + (finger ? 'finger ' + finger : 'open')
             }
+            fingering.textContent = showName ? hint : ''
         }
-
-        let stave = system.addStave({voices: [score.voice(allGraphicNotes)]})
-
-        if (shouldAddClef) {
-            stave.addClef('bass')
-        }
-        shouldAddClef = false
-
-        if (shouldAddTimeSignature) {
-            stave.addTimeSignature('4/4')
-        }
-        shouldAddTimeSignature = false
-
-        x += measureWidth
-    }
-
-    resetRenderer()
-
-    currentSheet.vf = new Vex.Flow.Factory({renderer: {elementId: 'output', width: totalWidth, height: totalHeight}})
-    let score = currentSheet.vf.EasyScore()
-
-    currentSheet.notes = []
-
-    for (let measure of currentSheet.measures) {
-        addMeasure(measure)
-    }
-
-    currentSheet.vf.draw()
-
-    const svgContext = document.getElementById("output").firstElementChild
-
-    let defs = document.getElementById('defs')
-    if (defs == null) {
-        defs = document.createElementNS('http://www.w3.org/2000/svg', 'defs')
-        defs.setAttribute('id', 'defs')
-        svgContext.appendChild(defs)
-    }
-
-    let arrowHead = document.getElementById('arrowHead')
-    if (arrowHead == null) {
-        arrowHead = document.createElementNS('http://www.w3.org/2000/svg', 'marker')
-        arrowHead.setAttribute('id', 'arrowHead')
-        arrowHead.setAttribute('orient', 'auto')
-        arrowHead.setAttribute('markerWidth', '3')
-        arrowHead.setAttribute('markerHeight', '4')
-        arrowHead.setAttribute('refX', '0.1')
-        arrowHead.setAttribute('refY', '2')
-
-        let arrowHeadPath = document.createElementNS('http://www.w3.org/2000/svg', 'path')
-        arrowHeadPath.setAttribute('d', 'M0,0 V4 L2,2 Z')
-        arrowHeadPath.setAttribute('fill', 'red')
-        arrowHeadPath.setAttribute('stroke', 'none')
-
-        arrowHead.appendChild(arrowHeadPath)
-        defs.appendChild(arrowHead)
-    }
-
-    showBoxedText("", "black")
-    showNoteName(undefined)
-    showSummaryText()
-
-    updateVisualState()
-}
-
-function drawAnalysis() {
-    generateVisuals()
-
-    const svgContext = document.getElementById("output").firstElementChild
-
-    for (let i = 0; i < currentSheet.analysis.matchedNotesTuples.length; i += 1) {
-        const [noteName, played, pitchDelta, inTune, tooLow] = getNoteAnalysisResult(currentSheet.analysis.matchedNotesTuples[i])
-        const noteGraphics = currentSheet.notes[i].noteGraphics
-
-        if (!played) {
-            continue
-        }
-
-        if (inTune) {
-            continue
-        }
-
-        const strokeWidth = 4
-        const arrowLength = 3
-        const arrowOffset = 5
-
-        const boundingBox = noteGraphics.getBoundingBox()
-        const x = boundingBox.x + (boundingBox.w / 2) - (strokeWidth / 2)
-        const y = boundingBox.y + (tooLow ? (boundingBox.h + arrowOffset) : -arrowOffset)
-        const arrowDir = tooLow ? 1 : -1
-
-        const arrowPath = document.createElementNS('http://www.w3.org/2000/svg', 'path')
-        arrowPath.setAttribute('stroke', 'red')
-        arrowPath.setAttribute('stroke-width', '' + strokeWidth)
-        arrowPath.setAttribute('marker-end', 'url(#arrowHead)')
-        arrowPath.setAttribute('fill', 'none')
-        arrowPath.setAttribute('d', 'M' + x + ',' + y + ', ' + x + ',' + (y + (arrowLength * (1.0 + pitchDelta) * arrowDir)))
-
-        svgContext.appendChild(arrowPath)
-    }
-
-    if (currentSheet.analysis.correctnessPercentage !== undefined) {
-        if (currentSheet.analysis.recognizedPercentage >= validRecognizedPercentage) {
-            if (currentSheet.analysis.correctnessPercentage >= acceptedCorrectnessPercentage) {
-                showBoxedText("✓", "green")
-            }
-            else if (Math.min(currentSheet.analysis.tooLowPercentage, currentSheet.analysis.tooHighPercentage) / Math.max(currentSheet.analysis.tooLowPercentage, currentSheet.analysis.tooHighPercentage) >= tendencyNoiseThreshold) {
-                showBoxedText("↓↑", "red")
-            }
-            else if (currentSheet.analysis.tooLowPercentage > currentSheet.analysis.tooHighPercentage) {
-                showBoxedText("↓", "red")
-            }
-            else {
-                showBoxedText("↑", "red")
-            }
-        }
-        else {
-            showBoxedText("?", "black")
-        }
-    }
-}
-
-function showNoteName(note) {
-    const noteElement = document.getElementById("noteText")
-
-    if (note === undefined) {
-        showElement(noteElement, false)
-        showBoxedText("", "black")
-        return
-    }
-
-    const noteGraphics = note.noteGraphics
-
-    const svgRect = getSvgBoundingBox()
-    const noteBoundingBox = noteGraphics.getBoundingBox()
-
-    noteElement.style.left = (svgRect.left + noteBoundingBox.x - 20) + "px"
-    noteElement.style.top = (svgRect.top + noteBoundingBox.y + noteBoundingBox.h) + "px"
-    noteElement.innerHTML = note !== undefined ? getDisplayNoteName(note.noteName) : ""
-
-    showElement(noteElement, true)
-    showBoxedText(getDisplayNoteName(note.noteName), "green")
-}
-
-function visualizeNoteAtPosition(x, y) {
-    const clickPadding = 5
-
-    for (let note of currentSheet.notes) {
-        const noteGraphics = note.noteGraphics
-
-        const noteBoundingBox = noteGraphics.getBoundingBox()
-
-        if (x < noteBoundingBox.x - clickPadding || x > noteBoundingBox.x + noteBoundingBox.w + clickPadding ||
-            y < noteBoundingBox.y - clickPadding || y > noteBoundingBox.y + noteBoundingBox.h + clickPadding) {
-            continue
-        }
-
-        showNoteName(note)
-
-        return
-    }
-
-    showNoteName(undefined)
-}
-
-function showSummaryText() {
-    const summaryTextElement = document.getElementById("summaryText")
-
-    summaryTextElement.innerHTML = currentSheet.analysis.summaryText ?? ""
+        group.setAttribute('aria-label', [names[i],position,result,analysis?.rhythm?.[i],analysis?.lengths?.[i]].filter(Boolean).join(' '))
+    })
 }
